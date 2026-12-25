@@ -59,7 +59,7 @@
 | `BOOTSTRAP`、`EXTRA_CATALOG`、`thirdParty`、`rowFromCatalogEntry`、`bootstrapRows` | `src/models.rs`（`bootstrap_source`、`extra_catalog`、`row_from_entry`、`defaults`） | 目录记录字段转成 Agent2API `ModelRecord`（`maxInputTokens`/`maxOutputTokens`/`reasoningEffortLevels`/`free` 等），业务补位规则不变 |
 | `provider.models`（实时目录合并、`catalogSlugs` 防复活） | `src/models.rs`（`merge_catalog`、`fetch`、`refresh`） | 原始目录出现过的 slug（含 hidden / `supported_in_api:false`）不补位；401/403 报模型失效，非鉴权非 2xx/网络错保留旧目录 |
 | `sparkModelIds`、`SPARK_MODEL` | `src/models.rs`（`spark_model_ids`） | 非限免 `spark-` 模型集合，供星火窗口圈模型 |
-| `loader` 里的 `modelHeaders()`、`body.user` 覆盖（`modelFetch` 内） | `src/client.rs`（`responses`）、`src/chat.rs`（`forward`） | `clientType`（mac=`22` 其余=`21`）、`studioVersion`=`3.5.5`；`user` 优先取模型 JWT 的 `uid/user_id/sub` |
+| `loader` 里的 `modelHeaders()`、`body.user` 覆盖（`modelFetch` 内） | `src/client.rs`（`responses`）、`src/chat.rs`（`forward`） | `clientType`（mac/linux=`22`，win=`21`）、`studioVersion`=`endpoints::VERSION`（当前 `3.8.6`）；`user` 优先取模型 JWT 的 `uid/user_id/sub` |
 | `migrateModelCredential`、`migrateOnce`、`MIGRATION_TIMEOUT_MS` | `src/migration.rs`（`attempt`、`migrate_once`） | 5 秒预算、最多 5 次，重试 408/425/429/5xx 与网络/超时错误，永不阻塞对话 |
 | `uidFromModelToken` | `src/magpie.rs`（`uid_from_model_token`） | base64url JWT 载荷解析 |
 | `NO_ORDER`、`NO_ORDER_HINT`、`noOrderOf`、`noOrderReply`、`streamVerdict`、`peekStream` | `src/magpie.rs`（`no_order_of`、`no_order_error`、`NO_ORDER_HINT`）、`src/chat.rs`（`peek_verdict`、`consume`） | 非 2xx / JSON / 首个正文前 `error` 或 `response.failed` 中的 `no valid authorization` 转为 HTTP 429 `code: "insufficient_quota"`，且在输出正文前拦截（不发 `stream.head`） |
@@ -81,8 +81,8 @@
 ## 4. 有意与上游/官方不同的契约（维护时别改回去）
 
 1. **官方登录模块的 HTTP 客户端不要混入 magpie 信封规则**
-   - 官方登录用 `client::studio` / `studio_json` / `form` / `Reply::data`（含 `bot/models/configs` 解析模型 key、官方 `VERSION="3.6.4"` 请求头）。
-   - 用量/签到用 `client::magpie_studio`（`studioVersion="3.5.5"`、15s `open_timeout`、严格返回 `envelope.data`、`code==80000` 或 `desc` 含「重新登录」报 session 失效）。
+   - 官方登录用 `client::studio` / `studio_json` / `form` / `Reply::data`（含 `bot/models/configs` 解析模型 key、统一客户端版本常量 `VERSION`（当前 `3.8.6`））。
+   - 用量/签到用 `client::magpie_studio`（`studioVersion` 同样取 `endpoints::VERSION`、15s `open_timeout`、严格返回 `envelope.data`、`code==80000` 或 `desc` 含「重新登录」报 session 失效）。
    - 模型网关聊天凭据取 `account::model_key`，模型目录取 `account::catalog_key`（沿用官方账号结构里 `key` 与 `modelBearerToken` 的分工）。
 
 2. **计费迁移去重存在宿主 `state.v1`，不在内存 Map**
@@ -114,6 +114,7 @@
    - 因此 `errors::classify` 必须把脱敏后的上游 `message`/`desc`（`raw_detail`）拼进描述，不能退回固定兜底句；`Error.upstream_code` 也要带上上游数字码。
    - `credential_scope` 只允许在鉴权失效（`token_expired`）时设置，普通 400/429 不要设 `credential_scope="model"`（会误导宿主按凭据问题处理）。
    - `payload::build` 不要给工具强制塞 `strict: false`（magpie 不加；客户端没传就不传）。
+   - **客户端版本闸门（`0.1.3` 修复）**：magpie 原版的 `studioVersion="3.5.5"` 已被模型网关拒绝，返回 HTTP 400 `{"code":"API_KEY_DISABLED","message":"Please upgrade to the latest version of AStudio."}`。`endpoints::VERSION` 必须与官方当前正式版一致；查询官方最新版本接口：`GET https://agent.xfyun.cn/xingchen-studio/client/releases/latest`（公开、无鉴权，返回 win/mac 当前 version）。**遇到 `API_KEY_DISABLED` 不要归类为 401 token_expired、不要建议用户盲目重登**（上游社区实测重登可能把旧可用凭据换成新格式不可用凭据），保持 `400 fatal` + 透传原文；版本号不要凭空填上游还没发布的号（会触发 `11001001` 未知版本拒绝）。
 
 ---
 

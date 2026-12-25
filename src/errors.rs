@@ -39,6 +39,13 @@ fn message(value: &Value) -> String {
     .to_ascii_lowercase()
 }
 
+fn code_string_marker(value: &Value) -> Option<&str> {
+    value["code"]
+        .as_str()
+        .or_else(|| value.pointer("/error/code").and_then(Value::as_str))
+        .or_else(|| value["providerCode"].as_str().filter(|c| *c == "API_KEY_DISABLED"))
+}
+
 pub fn failed(value: &Value) -> bool {
     value["flag"] == false
         || value["success"] == false
@@ -141,6 +148,23 @@ pub fn classify(status: u16, body: &Value) -> Value {
             403,
             "AStudio 内容策略拒绝本次请求，请调整提示内容",
         )
+    } else if marker == "API_KEY_DISABLED"
+        || marker == "astudio_key_disabled"
+        || code_string_marker(body) == Some("API_KEY_DISABLED")
+        || text.contains("api_key_disabled")
+        || text.contains("upgrade to the latest version")
+    {
+        (
+            "fatal",
+            400,
+            "AStudio 版本或凭据被上游闸门停用（API_KEY_DISABLED，非会话过期，请勿盲目重登换旧 key）",
+        )
+    } else if code(body) == Some(11001001) || text.contains("客户端平台、版本") {
+        (
+            "fatal",
+            400,
+            "AStudio 上游拒绝了当前客户端版本标识（11001001）",
+        )
     } else if marker == "astudio_quota"
         || marker == "insufficient_quota"
         || text.contains("no valid authorization")
@@ -164,15 +188,6 @@ pub fn classify(status: u16, body: &Value) -> Value {
             } else {
                 "AStudio 当前积分或额度不足，或请求过于频繁"
             },
-        )
-    } else if code(body) == Some(11001001)
-        || text.contains("upgrade to the latest version")
-        || text.contains("客户端平台、版本")
-    {
-        (
-            "fatal",
-            400,
-            "AStudio 上游拒绝了当前客户端版本标识，请更新 AStudio 插件",
         )
     } else if matches!(status, 401 | 403)
         || matches!(code(body), Some(80000 | 1002 | 1005))
@@ -334,5 +349,25 @@ mod tests {
         assert_eq!(err.status, Some(401));
         assert_eq!(err.credential_scope.as_deref(), Some("model"));
         assert_eq!(err.code.as_deref(), Some("astudio_model_expired"));
+    }
+}
+
+#[cfg(test)]
+mod version_gate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn api_key_disabled_is_400_fatal_not_token_expired() {
+        let body = json!({"code": "API_KEY_DISABLED", "message": "Please upgrade to the latest version of AStudio."});
+        let err = upstream(400, &body, "model");
+        assert_eq!(err.status, Some(400));
+        assert_eq!(err.credential_scope, None);
+        assert_ne!(err.code.as_deref(), Some("astudio_model_expired"));
+        assert!(err.message.contains("Please upgrade to the latest version"), "{}", err.message);
+        let detail = json!({"message": err.message, "providerCode": "API_KEY_DISABLED"});
+        let cls = classify(400, &detail);
+        assert_eq!(cls["kind"], "fatal");
+        assert_eq!(cls["status"], 400);
     }
 }

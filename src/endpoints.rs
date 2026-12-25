@@ -1,12 +1,12 @@
-//! 上游固定地址。登录沿用官方 WASM 登录常量；账号面签到/用量使用 magpie 的客户端标识与 studioJson 契约。
+//! 上游固定地址。客户端版本号对齐官方 `/xingchen-studio/client/releases/latest` 当前正式版；
+//! 过旧的 studioVersion（如 3.5.5）会被模型网关以 API_KEY_DISABLED 拒绝。
 
 pub const MODEL_ORIGIN: &str = "https://astronstudio-api-volces-prod.xf-yun.com";
 pub const RESPONSES: &str = "/model-gateway/v1/responses";
 pub const MODELS: &str = "/api/v1/model-manager/models";
 pub const BILLING_MIGRATION: &str = "/billing-migration/api/migration/start";
 pub const STUDIO: &str = "https://agent.xfyun.cn/xingchen-studio/";
-pub const VERSION: &str = "3.6.4";
-pub const MAGPIE_STUDIO_VERSION: &str = "3.5.5";
+pub const VERSION: &str = "3.8.6";
 pub const CAPTCHA: &str = "chat/gee-captcha";
 pub const SEND_SMS: &str = "login/mobile/send-verify-code";
 pub const LOGIN_SMS: &str = "login/phone-quick-login";

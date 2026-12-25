@@ -370,7 +370,7 @@ test('签到：仅 complete 精确的 DAILY_REWARD_DIALOG，并以随后出现�
       if (req.url.includes('client-popups/complete')) {
         completes.push(req.body)
         assert.equal(req.headers.clientType, '21')
-        assert.equal(req.headers.studioVersion, '3.5.5')
+        assert.equal(req.headers.studioVersion, '3.8.6')
         assert.match(req.headers.cookie, /account_id=u-12345/)
         return jsonReply(200, { flag: true, code: 0, data: null })
       }
@@ -497,7 +497,7 @@ test('对话：计费迁移先行且失败不阻塞、带头与 uid 发 Response
       }
       if (req.url.endsWith('/model-gateway/v1/responses')) {
         assert.equal(req.headers['clientType'], '21')
-        assert.equal(req.headers['studioVersion'], '3.5.5')
+        assert.equal(req.headers['studioVersion'], '3.8.6')
         assert.equal(req.body.user, 'u-99999')
         return streamReply([
           sse('response.created', { type: 'response.created', response: { id: 'r1', status: 'in_progress' } }),
