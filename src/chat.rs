@@ -96,11 +96,18 @@ impl Output {
 struct Events {
     text: HashSet<String>,
     terminal: bool,
+    skipped: usize,
+    last_skipped: String,
 }
 
 impl Events {
     fn new() -> Self {
-        Self { text: HashSet::new(), terminal: false }
+        Self {
+            text: HashSet::new(),
+            terminal: false,
+            skipped: 0,
+            last_skipped: String::new(),
+        }
     }
 
     fn slots(event: &Value) -> Vec<String> {
@@ -118,21 +125,46 @@ impl Events {
         slots
     }
 
-    fn normalize(&mut self, mut event: Value) -> Result<Option<Value>> {
+    fn normalize(&mut self, mut event: Value, sse_event: &str) -> Result<Option<Value>> {
         if let Some(error) = errors::event(&event) {
             return Err(error);
         }
-        if event["data"]["type"].is_string() && errors::code(&event) == Some(0) {
-            event = event["data"].clone();
-            if let Some(error) = errors::event(&event) {
-                return Err(error);
+        if let Some(found) = magpie::no_order_of(&event) {
+            return Err(magpie::no_order_error(&found));
+        }
+        // 上游可能把 Responses 事件包在 data 字段里（不保证 code==0），或无外层 type 时给内层对象。
+        if event.get("type").is_none() {
+            let inner = if event["data"].is_object() {
+                Some(event["data"].clone())
+            } else if let Some(text) = event["data"].as_str() {
+                serde_json::from_str::<Value>(text).ok().filter(|v| v.is_object())
+            } else {
+                None
+            };
+            if let Some(inner) = inner {
+                if inner.get("type").is_some() || inner.get("event").is_some() || inner.get("response").is_some() {
+                    event = inner;
+                    if let Some(error) = errors::event(&event) {
+                        return Err(error);
+                    }
+                }
             }
         }
-        let mut kind = event["type"]
-            .as_str()
-            .filter(|kind| !kind.is_empty())
-            .ok_or_else(|| Error::http(502, "AStudio Responses事件缺少类型"))?
-            .to_string();
+        let mut kind = resolve_event_kind(&event, sse_event);
+        if kind.is_empty() {
+            // 无 type 但本身是 response 终态快照的兼容恢复；其余非类型控制/心跳帧跳过，不中断已建立的流。
+            if event["object"].as_str() == Some("response")
+                && matches!(event["status"].as_str(), Some("completed" | "incomplete"))
+            {
+                let status = event["status"].as_str().unwrap_or("completed").to_string();
+                event = json!({ "type": format!("response.{status}"), "response": event });
+                kind = format!("response.{status}");
+            } else {
+                self.skipped += 1;
+                self.last_skipped = frame_summary(&event);
+                return Ok(None);
+            }
+        }
         kind = match kind.as_str() {
             "response.text.delta" => "response.output_text.delta".into(),
             "response.text.done" => "response.output_text.done".into(),
@@ -200,6 +232,104 @@ impl Events {
     }
 }
 
+fn resolve_event_kind(event: &Value, sse_event: &str) -> String {
+    for candidate in [
+        event["type"].as_str(),
+        event["event"].as_str(),
+        Some(sse_event),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let value = candidate.trim();
+        if !value.is_empty() && value != "message" {
+            return value.to_string();
+        }
+    }
+    String::new()
+}
+
+/// 脱敏且截断的非识别帧字段名摘要（流异常结束时附在错误里帮助定位上游格式，不含正文）。
+fn frame_summary(event: &Value) -> String {
+    let mut keys: Vec<&str> = event
+        .as_object()
+        .map(|obj| obj.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    keys.truncate(12);
+    magpie::mask_said(&format!("keys=[{}]", keys.join(",")), &Value::Null)
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// 保留 SSE `event:` 名称的轻量解析器（SDK SseDecoder 只保留 data，会丢掉上游放在 event 行的类型）。
+#[derive(Default)]
+struct RawSse {
+    line: Vec<u8>,
+    event: String,
+    data: Vec<u8>,
+    skip_lf: bool,
+}
+
+impl RawSse {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for byte in bytes {
+            if self.skip_lf {
+                self.skip_lf = false;
+                if *byte == b'\n' {
+                    continue;
+                }
+            }
+            if matches!(*byte, b'\r' | b'\n') {
+                self.line(&mut out)?;
+                self.skip_lf = *byte == b'\r';
+            } else {
+                if self.line.len() + self.data.len() >= 1024 * 1024 {
+                    return Err(Error::http(502, "上游单个流式事件超过 1 MiB"));
+                }
+                self.line.push(*byte);
+            }
+        }
+        Ok(out)
+    }
+
+    fn flush_pending(&mut self, out: &mut Vec<(String, String)>) -> Result<()> {
+        if self.data.is_empty() {
+            self.event.clear();
+            return Ok(());
+        }
+        while self.data.last() == Some(&b'\n') {
+            self.data.pop();
+        }
+        let data = String::from_utf8(std::mem::take(&mut self.data))
+            .map_err(|_| Error::http(502, "上游流式事件不是有效 UTF-8"))?;
+        let event_name = std::mem::take(&mut self.event);
+        if !data.trim().is_empty() {
+            out.push((event_name, data));
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, out: &mut Vec<(String, String)>) -> Result<()> {
+        if self.line.is_empty() {
+            self.flush_pending(out)?;
+        } else if let Some(value) = self.line.strip_prefix(b"data:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if !self.data.is_empty() {
+                self.data.push(b'\n');
+            }
+            self.data.extend_from_slice(value);
+        } else if let Some(value) = self.line.strip_prefix(b"event:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            self.event = String::from_utf8_lossy(value).trim().to_string();
+        }
+        self.line.clear();
+        Ok(())
+    }
+}
+
 /// 与 magpie `streamVerdict` 相同的前置窥视规则：跳过 created/in_progress，
 /// 在首个其它事件或 error / response.failed 上给出判定。
 pub fn peek_verdict(event: &Value) -> Option<Option<magpie::NoOrder>> {
@@ -242,7 +372,7 @@ fn consume(
     if content_type.contains("text/html") {
         return Err(Error::http(502, "AStudio 返回了网页而不是模型回答"));
     }
-    let mut decoder = SseDecoder::default();
+    let mut raw_sse = RawSse::default();
     let mut events = Events::new();
     let mut converter = Converter::new("responses", model)?;
     let mut peek_open = true;
@@ -259,15 +389,34 @@ fn consume(
         if !output.started {
             account::ensure_current(record)?;
         }
-        for data in decoder.push(&bytes)? {
-            if data.trim() == "[DONE]" {
+        for (sse_event, data) in raw_sse.push(&bytes)? {
+            let trimmed = data.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "[DONE]" {
                 return Err(Error::http(502, "AStudio 在完整Responses结束事件前返回DONE"));
+            }
+            let mut event: Value = match serde_json::from_str(trimmed) {
+                Ok(value) => value,
+                Err(_) => {
+                    let lower = trimmed.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "ping" | "pong" | "keepalive" | "heartbeat") {
+                        continue;
+                    }
+                    return Err(Error::http(502, "AStudio 流式事件不是有效JSON"));
+                }
+            };
+            // 若类型名在 SSE event 行或 JSON event 字段里，补进 type 供 peek 与 converter 使用。
+            if event.get("type").is_none() {
+                let resolved = resolve_event_kind(&event, &sse_event);
+                if !resolved.is_empty() && event.is_object() {
+                    event["type"] = json!(resolved);
+                }
             }
             if peek_open {
                 peek_buffer.extend_from_slice(format!("{data}\n\n").as_bytes());
             }
-            let event: Value = serde_json::from_str(&data)
-                .map_err(|_| Error::http(502, "AStudio 流式事件不是有效JSON"))?;
             if peek_open {
                 match peek_verdict(&event) {
                     None => {}
@@ -284,7 +433,7 @@ fn consume(
                     peek_buffer.clear();
                 }
             }
-            if let Some(event) = events.normalize(event)? {
+            if let Some(event) = events.normalize(event, &sse_event)? {
                 output.push(&converter.push(format!("data: {event}\n\n").as_bytes())?)?;
             }
             if events.terminal {
@@ -297,7 +446,14 @@ fn consume(
             }
         }
     }
-    Err(Error::http(502, "AStudio 流在完整Responses结束事件前中断"))
+    let mut message = "AStudio 流在完整Responses结束事件前中断".to_string();
+    if events.skipped > 0 {
+        message.push_str(&format!(
+            "（已跳过 {} 个无类型事件，最后一帧 {}）",
+            events.skipped, events.last_skipped
+        ));
+    }
+    Err(Error::http(502, message))
 }
 
 const LEGACY_KEY_CACHE: &str = "model-bearer-v1";
@@ -391,5 +547,34 @@ mod tests {
         assert!(verdict.is_some());
         let pass = peek_verdict(&json!({"type":"response.output_text.delta","delta":"hello"})).unwrap();
         assert!(pass.is_none());
+    }
+
+    #[test]
+    fn raw_sse_keeps_event_name_and_skips_comments() {
+        let mut sse = RawSse::default();
+        let frames = sse
+            .push(b": keepalive\r\nevent: response.output_text.delta\ndata: {\"delta\":\"hi\"}\r\n\r\n")
+            .unwrap();
+        assert_eq!(
+            frames,
+            vec![("response.output_text.delta".to_string(), "{\"delta\":\"hi\"}".to_string())]
+        );
+    }
+
+    #[test]
+    fn normalize_tolerates_untyped_control_frames_and_uses_event_alias() {
+        let mut events = Events::new();
+        assert!(events.normalize(json!({}), "").unwrap().is_none());
+        assert!(events.normalize(json!({"ping": 1}), "message").unwrap().is_none());
+        let ev = events
+            .normalize(json!({"delta": "hi"}), "response.output_text.delta")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev["type"], "response.output_text.delta");
+        let wrapped = events
+            .normalize(json!({"data": {"type": "response.output_text.delta", "delta": "x", "item_id": "i1"}}), "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(wrapped["delta"], "x");
     }
 }

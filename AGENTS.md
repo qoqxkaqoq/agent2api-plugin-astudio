@@ -124,6 +124,12 @@
    - **存量非 JWT `key` 自愈**：`chat::chat_model_key` 检测到老账号 `key` 不是模型 JWT 且有网页会话 Cookie 时，用 `bearer_token` 换发 JWT 并在账号 `state.v1`（`model-bearer-v1`，按旧 key 指纹索引）缓存复用；失败退回原 key，不阻塞对话。
    - 迁移请求头同样补了 `clientType`/`studioVersion`/`clientVersion`（对应 3.8.6 `request` 包装器对迁移请求叠加 `clientIdentity` 与全局 `clientVersion` 的行为）。
 
+8. **`0.1.5` 流式解析放宽与防中断（修「200 中断：AStudio Responses事件缺少类型」）**
+   - SDK 的 `SseDecoder` 只保留 `data:` 行会丢弃 SSE `event:` 行，且官方旧 `normalize` 只在 `code==0` 时拆 `data` 包裹、遇到无 `type` 帧直接报错中断。
+   - 现用 `src/chat.rs` 内置 `RawSse` 保留 SSE `event:` 名称；类型名解析顺序 `type` → JSON `event` 字段 → SSE `event:`（忽略 `message`）。支持无 `code` 的 `data` 对象/字符串内层 JSON 拆包与 `object=="response"` 终态快照恢复。
+   - **无类型且非错误的帧（控制/心跳/元数据帧，`{}` 或 `{"ping":...}` 或非 JSON `ping`）一律跳过不中断流**，绝不伪造成功：仍要求 `response.completed`/`incomplete` 终态（`events.terminal`）。若直到 EOF 都没有终态，返回 502 并在错误里附已跳过帧数与最后一帧的**字段名列表摘要**（`keys=[...]`，不附正文），便于继续对照上游格式。
+   - `NO_ORDER` 检测不受放宽影响：错误/无类型帧中的 `no valid authorization` 仍在 `normalize` 开头拦截为 429 `insufficient_quota`。
+
 ---
 
 ## 5. 如何对照上游新版本

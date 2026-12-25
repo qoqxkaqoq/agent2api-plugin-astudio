@@ -756,6 +756,62 @@ test('对话：存量非 JWT 老 api_key 自动用网页会话换发模型 JWT �
   assert.deepEqual(chatAuths, [`Bearer ${freshJwt}`, `Bearer ${freshJwt}`])
 })
 
+
+test('对话：SSE event 行携带类型 + 流中无类型控制帧/ping 心跳不中断，正常完成输出', async () => {
+  const key = jwtFor('u-12345')
+  const base = await makeHost()
+  const record = makeRecord(base)
+  const host = await makeHost({
+    record,
+    http(req) {
+      if (req.url.endsWith('/billing-migration/api/migration/start')) return jsonReply(200, { ok: true })
+      if (req.url.endsWith('/model-gateway/v1/responses')) {
+        const raw = [
+          'event: response.created\ndata: {"response":{"id":"r1","status":"in_progress"}}\n\n',
+          'data: {"type":"response.in_progress"}\n\n',
+          'event: response.output_text.delta\ndata: {"delta":"前半段"}\n\n',
+          'data: {"heartbeat":true}\n\n',
+          'data: ping\n\n',
+          'data: {}\n\n',
+          'data: {"type":"response.output_text.delta","delta":"后半段","item_id":"it-1","output_index":0}\n\n',
+          'event: response.completed\ndata: {"response":{"id":"r1","status":"completed","output":[]}}\n\n',
+        ].join('')
+        return streamReply([Buffer.from(raw, 'utf8')])
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  host.ok('conversation', { wire_model: 'astronclaw-auto', body: { model: 'astronclaw-auto', messages: [{ role: 'user', content: 'hi' }] } })
+  const text = Buffer.concat(host.streamChunks).toString('utf8')
+  assert.match(text, /前半段/)
+  assert.match(text, /后半段/)
+  assert.match(text, /data: \[DONE\]/)
+})
+
+test('对话：流里全是无法识别的无类型帧且无终态时，EOF 如实报错并附跳过帧字段摘要', async () => {
+  const key = jwtFor('u-12345')
+  const base = await makeHost()
+  const record = makeRecord(base)
+  const host = await makeHost({
+    record,
+    http(req) {
+      if (req.url.endsWith('/billing-migration/api/migration/start')) return jsonReply(200, { ok: true })
+      if (req.url.endsWith('/model-gateway/v1/responses')) {
+        return streamReply([
+          'data: {"type":"response.created","response":{"id":"r1"}}\n\n',
+          'data: {"weird_control":1}\n\n',
+          'data: {"weird_control":2}\n\n',
+        ].map(x => Buffer.from(x, 'utf8')))
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  const err = host.err('conversation', { wire_model: 'astronclaw-auto', body: { model: 'astronclaw-auto', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(err.status, 502)
+  assert.match(err.message, /完整Responses结束事件前中断/)
+  assert.match(err.message, /weird_control/)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {
