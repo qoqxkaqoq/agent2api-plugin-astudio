@@ -22,7 +22,7 @@
 - Agent2API 宿主**不允许两个已安装且受支持的 WASM 包同时接管同一个提供商**。安装本包前请先：
   1. 在 Agent2API「插件」页**卸载官方 `agent2api-wasm-astudio` 插件**（仅停用不够，宿主仍会检测到包占用 `astudio`）；
   2. 进入「更多操作 → **从文件安装…**」，选择：
-     `dist/astudio-0.1.1-wasm32-unknown-unknown.zip`
+     `dist/astudio-0.1.2-wasm32-unknown-unknown.zip`
   3. 核对安装预览中的权限（联网域名、能力与 `desktop.credentials`）后确认安装。
 - 想换回官方插件时，卸载本包并重新安装官方 `agent2api-wasm-astudio` 即可。
 - `wasm.json` 中 `verified` 按规范保持 `false`（表示尚未在你的真实账号上做全链路验收）；本地导入包显示为未签名第三方包属于正常现象。
@@ -115,7 +115,7 @@ export CARGO_NET_GIT_FETCH_WITH_CLI=true
 本仓库已按 Agent2API 第三方插件规范发布在 **https://github.com/qoqxkaqoq/agent2api-plugin-astudio**（仓库根目录含 `pack.json` 与 `wasm.json`，已添加 Topic `agent2api-plugin`）。
 
 ### 方式一：本地 ZIP 导入（最快）
-在 Agent2API 中打开 **插件 → 更多操作 → 从文件安装…**，选择 Release 页面或本地构建的 `astudio-0.1.1-wasm32-unknown-unknown.zip`。注意先卸载官方 `agent2api-wasm-astudio`。
+在 Agent2API 中打开 **插件 → 更多操作 → 从文件安装…**，选择 Release 页面或本地构建的 `astudio-0.1.2-wasm32-unknown-unknown.zip`。注意先卸载官方 `agent2api-wasm-astudio`。
 
 ### 方式二：GitHub 仓库直装
 在 Agent2API 的 **插件 → 更多操作 → 从 GitHub 仓库安装插件…** 中输入：

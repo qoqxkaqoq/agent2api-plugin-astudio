@@ -108,6 +108,13 @@
    - `origins` 目前只有 2 个精确 HTTPS 源：`https://astronstudio-api-volces-prod.xf-yun.com` 与 `https://agent.xfyun.cn`。新增任何上游请求（含换发模型 token 的其他域名）必须先加 `origins`。
    - `verified` 在通过真实账号全链路验收前保持 `false`。
 
+
+5. **上游错误文案透传规则（修 400「AStudio 未接受本次请求」时改过）**
+   - 插件任何带 `status` 的 `Error` 都会被宿主包装为 `provider_http:` 并调用 `classify`，最终对外展示的是 `classify` 返回的 `message`。
+   - 因此 `errors::classify` 必须把脱敏后的上游 `message`/`desc`（`raw_detail`）拼进描述，不能退回固定兜底句；`Error.upstream_code` 也要带上上游数字码。
+   - `credential_scope` 只允许在鉴权失效（`token_expired`）时设置，普通 400/429 不要设 `credential_scope="model"`（会误导宿主按凭据问题处理）。
+   - `payload::build` 不要给工具强制塞 `strict: false`（magpie 不加；客户端没传就不传）。
+
 ---
 
 ## 5. 如何对照上游新版本
@@ -175,7 +182,7 @@ node scripts/pack.mjs
 - **Release**：
   - 正式 GitHub Release，**不能是 Draft / Prerelease**，标签与 `pack.json.version` 对应（约定 `v<version>`，工作流兼容 `v0.1.1` 或 `0.1.1`）。
   - 根目录必须保留 `pack.json` 与 `wasm.json`。
-  - 资产名严格为 `<pack.id>-<version>-wasm32-unknown-unknown.zip`（当前 `astudio-0.1.1-wasm32-unknown-unknown.zip`）及同名 `.sha256`，由 `scripts/pack.mjs` 生成。
+  - 资产名严格为 `<pack.id>-<version>-wasm32-unknown-unknown.zip`（当前 `astudio-<version>-wasm32-unknown-unknown.zip`）及同名 `.sha256`，由 `scripts/pack.mjs` 生成。
   - 推送 `v*` 标签会触发 `.github/workflows/release.yml` 自动测试、构建并上传到 Release。
   - 仓库保留 Topic **`agent2api-plugin`**（用于官网社区自动收录巡检）。
   - `pack.json` 的 `homepage` 保持为 `https://github.com/qoqxkaqoq/agent2api-plugin-astudio`。

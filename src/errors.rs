@@ -1,5 +1,5 @@
 //! 原生AStudio的401/403凭据失效、429/积分额度不足限流；只检查错误信封，不扫描回答文本。
-//! 错误对外只返回固定文案和数字业务码，禁止透出token、手机号、验证码或密码。
+//! 分类（kind/status）保持宿主路由语义；错误文案透传脱敏后的上游真实说明，禁止透出 token、会话值。
 
 use agent2api_wasm_sdk::{json, Error, Value};
 use super::magpie;
@@ -66,6 +66,40 @@ pub fn expired(scope: &str) -> Error {
     });
     error.credential_scope = Some(scope.into());
     error
+}
+
+/// 提取原始（非小写）错误说明，空白折叠、JWT/Bearer 打码、截断到 320 字符。
+fn raw_detail(value: &Value) -> String {
+    let found = if value.is_string() {
+        value.as_str().unwrap_or("")
+    } else {
+        [
+            value.pointer("/response/error/message"),
+            value.pointer("/error/message"),
+            value.get("message"),
+            value.get("desc"),
+            value.get("msg"),
+            value.get("error"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|text| !text.trim().is_empty())
+        .unwrap_or("")
+    };
+    let cleaned: String = found
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    let masked = magpie::mask_said(&cleaned, &Value::Null);
+    let mut out: String = masked.chars().take(320).collect();
+    if masked.chars().count() > 320 {
+        out.push('…');
+    }
+    out
 }
 
 pub fn classify(status: u16, body: &Value) -> Value {
@@ -178,13 +212,29 @@ pub fn classify(status: u16, body: &Value) -> Value {
         (
             "fatal",
             status.clamp(400, 599),
-            "AStudio 未接受本次请求，请检查账号或请求参数",
+            "AStudio 未接受本次请求",
         )
+    };
+    let detail = raw_detail(body);
+    let description = match kind {
+        // NO_ORDER 保留完整的 magpie 排查提示，不重复拼接。
+        _ if marker == "insufficient_quota" || text.contains("no valid authorization") => description.to_string(),
+        "fatal" if marker == "astudio_banned" => description.to_string(),
+        _ if detail.is_empty() => format!("{description}（HTTP {status}，上游未返回文字说明）"),
+        _ => {
+            // 已包含分类前缀时不重复叠加前缀。
+            if detail.contains("AStudio 上游拒绝") || detail.starts_with(description) {
+                detail
+            } else {
+                format!("{description}：{detail}")
+            }
+        }
     };
     json!({ "kind": kind, "status": status, "message": description, "reset_at": null, "upstream_code": code(body) })
 }
 
 pub fn upstream(status: u16, body: &Value, scope: &str) -> Error {
+    let _ = scope;
     let class = classify(status, body);
     let marker = match class["kind"].as_str() {
         Some("token_expired") => {
@@ -203,7 +253,6 @@ pub fn upstream(status: u16, body: &Value, scope: &str) -> Error {
     )
     .with_code(marker);
     error.upstream_code = code(body);
-    error.credential_scope = Some(scope.into());
     error
 }
 
@@ -249,4 +298,41 @@ pub fn stream(error: &Error) -> Value {
     json!({ "error": { "message": error.message, "status": error.status.unwrap_or(502),
         "code": error.code, "upstreamCode": error.upstream_code, "resetAt": error.reset_at,
         "credentialScope": error.credential_scope, "type": "upstream_error" } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn upstream_400_keeps_real_message_and_status_without_model_credential_scope() {
+        let body = json!({"error": {"message": "Unsupported parameter: reasoning.effort max is invalid; use high", "type": "invalid_request_error"}});
+        let err = upstream(400, &body, "model");
+        assert_eq!(err.status, Some(400));
+        assert!(err.message.contains("Unsupported parameter"));
+        assert!(err.message.contains("reasoning.effort max"));
+        assert_eq!(err.credential_scope, None);
+        // 宿主会把 Error.message 放进 detail.message 再调 classify，结果仍保留该说明。
+        let detail = json!({"message": err.message, "providerCode": err.code});
+        let cls = classify(400, &detail);
+        assert_eq!(cls["status"], 400);
+        assert!(cls["message"].as_str().unwrap().contains("Unsupported parameter"));
+    }
+
+    #[test]
+    fn upstream_400_masks_bearer_and_jwt() {
+        let body = json!({"message": "bad bearer abcdefghijklmnop token"});
+        let err = upstream(400, &body, "model");
+        assert!(!err.message.contains("abcdefghijklmnop"), "{}", err.message);
+        assert!(err.message.contains("bearer …"), "{}", err.message);
+    }
+
+    #[test]
+    fn auth_401_still_marks_model_scope_expired() {
+        let err = upstream(401, &json!({"message": "invalid token"}), "model");
+        assert_eq!(err.status, Some(401));
+        assert_eq!(err.credential_scope.as_deref(), Some("model"));
+        assert_eq!(err.code.as_deref(), Some("astudio_model_expired"));
+    }
 }
