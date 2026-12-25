@@ -85,6 +85,8 @@ pub fn catalog(key: &str) -> Result<Reply> {
     let headers = json!({
         "authorization": format!("Bearer {key}"),
         "accept": "application/json",
+        "clientType": client_type(),
+        "studioVersion": endpoints::VERSION,
     });
     read(
         http::open_timeout(
@@ -98,9 +100,8 @@ pub fn catalog(key: &str) -> Result<Reply> {
     )
 }
 
-/// magpie loader 的 modelHeaders + Bearer：clientType（mac=22，其余=21）、studioVersion。
+/// 模型请求头：Bearer + clientType / studioVersion（版本号对齐官方最新桌面端，防 API_KEY_DISABLED）。
 pub fn responses(key: &str, body: &Value) -> Result<http::Response> {
-    let client_type = magpie_client_type();
     http::open(
         "POST",
         &format!("{}{}", endpoints::MODEL_ORIGIN, endpoints::RESPONSES),
@@ -108,17 +109,17 @@ pub fn responses(key: &str, body: &Value) -> Result<http::Response> {
             "authorization": format!("Bearer {key}"),
             "accept": "text/event-stream",
             "content-type": "application/json",
-            "clientType": client_type,
-            "studioVersion": endpoints::MAGPIE_STUDIO_VERSION,
+            "clientType": client_type(),
+            "studioVersion": endpoints::VERSION,
         }),
         Some(body),
     )
     .map_err(errors::transport)
 }
 
-fn magpie_client_type() -> &'static str {
-    match sdk::host("runtime.platform", json!({})) {
-        Ok(value) if value.as_str() == Some("mac") => "22",
+fn client_type() -> &'static str {
+    match sdk::host("runtime.platform", json!({})).ok().as_ref().and_then(Value::as_str) {
+        Some("mac" | "linux") => "22",
         _ => "21",
     }
 }
@@ -126,8 +127,8 @@ fn magpie_client_type() -> &'static str {
 fn magpie_headers(secret: Option<&Value>, json_body: bool) -> Result<Value> {
     let mut headers = json!({
         "accept": "application/json",
-        "clientType": magpie_client_type(),
-        "studioVersion": endpoints::MAGPIE_STUDIO_VERSION,
+        "clientType": client_type(),
+        "studioVersion": endpoints::VERSION,
     });
     if json_body {
         headers["content-type"] = json!("application/json");
