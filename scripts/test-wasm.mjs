@@ -88,7 +88,19 @@ async function makeHost(options = {}) {
         assert.equal(p.operation, 'read')
         return options.nativeCredentials || { credentials: {} }
       }
-      case 'protocol.request': return { ...p.body, model: p.model, stream: true }
+      case 'protocol.request': {
+        const tools = Array.isArray(p.body.tools)
+          ? p.body.tools.map(t => {
+              if (t && t.function) {
+                const f = { type: 'function', name: t.function.name, parameters: t.function.parameters || { type: 'object', properties: {} } }
+                if (t.function.strict !== undefined) f.strict = t.function.strict
+                return f
+              }
+              return t
+            })
+          : undefined
+        return { ...p.body, ...(tools ? { tools } : {}), model: p.model, stream: true }
+      }
       case 'protocol.open': return { id: `conv-${++converterSeq}` }
       case 'protocol.close': return null
       case 'protocol.push': {
@@ -586,6 +598,55 @@ test('用量：membership 非失效失败不塌方，写入 warnings 而不写�
   assert.equal(report.windows.length, 1)
   assert.ok(!('error' in report))
   assert.equal(report.warnings.length, 1)
+})
+
+test('对话：上游 HTTP 400 返回真实错误说明时透传给宿主，不被固定兜底文案盖掉', async () => {
+  const base = await makeHost()
+  const record = makeRecord(base)
+  const host = await makeHost({
+    record,
+    http(req) {
+      if (req.url.endsWith('/billing-migration/api/migration/start')) return jsonReply(200, { ok: true })
+      if (req.url.endsWith('/model-gateway/v1/responses')) {
+        return jsonReply(400, { error: { message: 'Unsupported value for reasoning.effort on target model', type: 'invalid_request_error' } })
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  const error = host.err('conversation', { wire_model: 'zhipu/glm-5.3-flash', body: { model: 'zhipu/glm-5.3-flash', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'max' } })
+  assert.equal(error.status, 400)
+  assert.match(error.message, /Unsupported value for reasoning\.effort/)
+  assert.notEqual(error.message, 'AStudio 未接受本次请求，请检查账号或请求参数')
+})
+
+test('对话：客户端未指定 strict 时出站工具不被强塞 strict:false', async () => {
+  const base = await makeHost()
+  const record = makeRecord(base)
+  let upstreamTools = null
+  const host = await makeHost({
+    record,
+    http(req) {
+      if (req.url.endsWith('/billing-migration/api/migration/start')) return jsonReply(200, { ok: true })
+      if (req.url.endsWith('/model-gateway/v1/responses')) {
+        upstreamTools = req.body.tools
+        return streamReply([
+          sse('response.completed', { type: 'response.completed', response: { id: 'r1', status: 'completed' } }),
+        ])
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  host.ok('conversation', {
+    wire_model: 'zhipu/glm-5.3-flash',
+    body: {
+      model: 'zhipu/glm-5.3-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object' } } }],
+    },
+  })
+  assert.ok(Array.isArray(upstreamTools) && upstreamTools.length === 1)
+  assert.equal(upstreamTools[0].type, 'function')
+  assert.ok(!('strict' in upstreamTools[0]), JSON.stringify(upstreamTools[0]))
 })
 
 let failed = 0

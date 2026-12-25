@@ -66,13 +66,6 @@ pub fn build(body: &Value, model: &str) -> Result<Value> {
     {
         reasoning.remove("summary");
     }
-    if let Some(tools) = converted.get_mut("tools").and_then(Value::as_array_mut) {
-        for tool in tools {
-            if tool["type"] == "function" && tool["strict"].is_null() {
-                tool["strict"] = json!(false);
-            }
-        }
-    }
     converted["stream"] = json!(true);
     Ok(converted)
 }
