@@ -1,0 +1,22 @@
+{
+  "id": "astudio",
+  "name": "AStudio",
+  "description": "提供 AStudio 多轮对话、账号密码/短信登录、凭据与本机登录态导入、实时模型目录、双积分额度查询与每日签到。",
+  "version": "0.1.1",
+  "protocol": 1,
+  "provider_category": "agent",
+  "license": "AGPL-3.0-only",
+  "providers": [
+    {
+      "id": "astudio",
+      "label": "AStudio",
+      "order": 32,
+      "default_enabled": true
+    }
+  ],
+  "entry": {
+    "wasm32-unknown-unknown": "astudio.wasm"
+  },
+  "icons": "assets",
+  "homepage": "https://github.com/qoqxkaqoq/agent2api-plugin-astudio"
+}
