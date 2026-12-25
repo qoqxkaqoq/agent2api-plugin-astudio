@@ -3,6 +3,7 @@
 
 use super::{account, endpoints, errors, magpie};
 use agent2api_wasm_sdk::{self as sdk, http, json, Error, Result, Value};
+use base64::{engine::general_purpose, Engine};
 
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
@@ -87,6 +88,7 @@ pub fn catalog(key: &str) -> Result<Reply> {
         "accept": "application/json",
         "clientType": client_type(),
         "studioVersion": endpoints::VERSION,
+        "clientVersion": endpoints::VERSION,
     });
     read(
         http::open_timeout(
@@ -100,24 +102,25 @@ pub fn catalog(key: &str) -> Result<Reply> {
     )
 }
 
-/// 模型请求头：Bearer + clientType / studioVersion（版本号对齐官方最新桌面端，防 API_KEY_DISABLED）。
+/// 模型请求头：对齐官方 3.8.6 model-gateway openUpstream（connection.headers + withClientVersionHeaders）。
 pub fn responses(key: &str, body: &Value) -> Result<http::Response> {
     http::open(
         "POST",
         &format!("{}{}", endpoints::MODEL_ORIGIN, endpoints::RESPONSES),
         json!({
             "authorization": format!("Bearer {key}"),
-            "accept": "text/event-stream",
+            "accept": "text/event-stream, application/json",
             "content-type": "application/json",
             "clientType": client_type(),
             "studioVersion": endpoints::VERSION,
+            "clientVersion": endpoints::VERSION,
         }),
         Some(body),
     )
     .map_err(errors::transport)
 }
 
-fn client_type() -> &'static str {
+pub(crate) fn client_type() -> &'static str {
     match sdk::host("runtime.platform", json!({})).ok().as_ref().and_then(Value::as_str) {
         Some("mac" | "linux") => "22",
         _ => "21",
@@ -129,6 +132,7 @@ fn magpie_headers(secret: Option<&Value>, json_body: bool) -> Result<Value> {
         "accept": "application/json",
         "clientType": client_type(),
         "studioVersion": endpoints::VERSION,
+        "clientVersion": endpoints::VERSION,
     });
     if json_body {
         headers["content-type"] = json!("application/json");
@@ -307,5 +311,89 @@ impl Reply {
             return Err(Error::http(502, "AStudio 未明确确认短信已发送，请稍后再试"));
         }
         Ok(())
+    }
+}
+
+/// 官方 3.8.6 `isAstronModelBearerJwt`：HS256 三段 JWT，payload 含非空 uid 与合法 iat/exp。
+pub fn is_model_bearer_jwt(value: &str) -> bool {
+    let token = value.trim();
+    if token.is_empty() || token.len() > 4096 || token != value {
+        return false;
+    }
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+    {
+        return false;
+    }
+    let decode = |part: &str| -> Option<Value> {
+        let bytes = general_purpose::URL_SAFE_NO_PAD.decode(part).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    let (Some(header), Some(payload)) = (decode(parts[0]), decode(parts[1])) else {
+        return false;
+    };
+    let iat = payload["iat"].as_i64();
+    header["alg"] == "HS256"
+        && payload["uid"].as_str().is_some_and(|uid| !uid.trim().is_empty())
+        && iat.is_some()
+        && payload["exp"].as_i64().is_some_and(|exp| Some(exp) > iat)
+}
+
+/// 官方 3.8.6 模型凭据签发：`POST xingchen-studio/auth/bearer-token`（Cookie + clientType/studioVersion/clientVersion）。
+pub fn bearer_token(secret: &Value) -> Result<String> {
+    let reply = read(
+        http::open_timeout(
+            "POST",
+            &format!("{}{}", endpoints::STUDIO, endpoints::BEARER_TOKEN),
+            studio_headers(Some(secret), false)?,
+            None,
+            REQUEST_TIMEOUT_MS,
+        )
+        .map_err(errors::transport)?,
+    )?;
+    let data = reply.data(true, "session")?;
+    let token = account::text(&data, &[concat!("model", "BearerToken")]);
+    if !is_model_bearer_jwt(&token) {
+        return Err(
+            Error::http(502, "AStudio auth/bearer-token 未返回有效的模型 JWT")
+                .with_code("astudio_bearer_shape"),
+        );
+    }
+    Ok(token)
+}
+
+#[cfg(test)]
+mod bearer_jwt_tests {
+    use super::*;
+
+    fn b64(value: &Value) -> String {
+        general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    }
+
+    #[test]
+    fn model_bearer_jwt_validation() {
+        let good = format!(
+            "{}.{}.sig",
+            b64(&json!({"alg":"HS256"})),
+            b64(&json!({"uid":"u1","iat":100,"exp":200}))
+        );
+        assert!(is_model_bearer_jwt(&good));
+        assert!(!is_model_bearer_jwt("sk-not-a-jwt"));
+        assert!(!is_model_bearer_jwt(&format!(
+            "{}.{}.sig",
+            b64(&json!({"alg":"none"})),
+            b64(&json!({"uid":"u1","iat":100,"exp":200}))
+        )));
+        assert!(!is_model_bearer_jwt(&format!(
+            "{}.{}.sig",
+            b64(&json!({"alg":"HS256"})),
+            b64(&json!({"uid":"u1","iat":300,"exp":200}))
+        )));
     }
 }

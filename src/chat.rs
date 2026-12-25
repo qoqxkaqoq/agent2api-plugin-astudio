@@ -8,6 +8,8 @@ use super::{account, client, errors, magpie, migration, payload};
 use agent2api_wasm_sdk::{
     self as sdk, http, json, protocol::Converter, sse::SseDecoder, Error, Result, Value,
 };
+use agent2api_wasm_sdk::state::Scope;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -298,12 +300,48 @@ fn consume(
     Err(Error::http(502, "AStudio 流在完整Responses结束事件前中断"))
 }
 
+const LEGACY_KEY_CACHE: &str = "model-bearer-v1";
+
+/// 新模型网关使用 `auth/bearer-token` 签发的模型 JWT；老账号若仍存 `bot/models/configs` 的非 JWT api_key，
+/// 有网页会话时用会话换发 JWT 并缓存到账号 state.v1（避免每次对话都多一次往返），换发失败再退回原 key。
+fn chat_model_key(secret: &Value) -> Result<String> {
+    let key = super::account::model_key(secret)?;
+    if client::is_model_bearer_jwt(&key) {
+        return Ok(key);
+    }
+    if account::cookie(secret).map(|c| !c.is_empty()).unwrap_or(false) {
+        let fingerprint = format!("{:x}", Sha256::digest(key.as_bytes()));
+        if let Ok(snap) = sdk::state::get(Scope::Account, LEGACY_KEY_CACHE, 1) {
+            if snap.compatible
+                && snap.value["for"] == fingerprint
+                && snap.value["token"].as_str().is_some_and(client::is_model_bearer_jwt)
+            {
+                return Ok(snap.value["token"].as_str().unwrap_or(&key).to_string());
+            }
+        }
+        if let Ok(jwt) = client::bearer_token(secret) {
+            if let Ok(snap) = sdk::state::get(Scope::Account, LEGACY_KEY_CACHE, 1) {
+                let _ = sdk::state::compare_exchange(
+                    Scope::Account,
+                    LEGACY_KEY_CACHE,
+                    1,
+                    snap.revision,
+                    json!({ "for": fingerprint, "token": jwt }),
+                    0,
+                );
+            }
+            return Ok(jwt);
+        }
+    }
+    Ok(key)
+}
+
 pub fn forward(params: &Value) -> Result<()> {
     let record = account::current()?;
     let secret = &record["secret"];
     let model = payload::model(params)?;
     let mut body = payload::build(&params["body"], &model)?;
-    let key = account::model_key(secret)?;
+    let key = chat_model_key(secret)?;
     let jwt_uid = magpie::uid_from_model_token(&key);
     let uid = if jwt_uid.is_empty() {
         account::scalar(&secret["uid"])

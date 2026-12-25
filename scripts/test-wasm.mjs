@@ -24,7 +24,7 @@ const streamReply = chunks => ({
 
 function jwtFor(uid) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
-  const payload = Buffer.from(JSON.stringify({ uid, sub: uid })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ uid, sub: uid, iat: 1700000000, exp: 1900000000 })).toString('base64url')
   return `${header}.${payload}.sigpart`
 }
 
@@ -300,7 +300,13 @@ test('模型目录实时合并：补位不在原始目录出现的模型，下�
   ]
   const bootstrapHttp = (req) => {
     const url = req.url;
-    if (url.endsWith('/api/v1/model-manager/models')) return jsonReply(200, { flag: true, code: 0, data: { models: catalogModels } })
+    if (url.endsWith('/api/v1/model-manager/models')) {
+      assert.equal(url, 'https://astudio-api.xf-yun.com/api/v1/model-manager/models')
+      assert.equal(req.headers.clientVersion, '3.8.6')
+      assert.equal(req.headers.studioVersion, '3.8.6')
+      assert.equal(req.headers.clientType, '21')
+      return jsonReply(200, { flag: true, code: 0, data: { models: catalogModels } })
+    }
     throw new Error(`unexpected url ${url}`)
   }
   const base = await makeHost({ http: bootstrapHttp })
@@ -489,6 +495,8 @@ test('对话：计费迁移先行且失败不阻塞、带头与 uid 发 Response
     record,
     http(req) {
       if (req.url.endsWith('/billing-migration/api/migration/start')) {
+        assert.ok(req.url.startsWith('https://astudio-api.xf-yun.com/'), req.url)
+        assert.equal(req.headers.clientVersion, '3.8.6')
         migrationCalls += 1
         assert.equal(req.body.user_id, 'u-99999')
         assert.ok(req.headers['Idempotency-Key'])
@@ -496,8 +504,10 @@ test('对话：计费迁移先行且失败不阻塞、带头与 uid 发 Response
         return jsonReply(503, { error: 'temporary' }) // 迁移失败也不能挡对话
       }
       if (req.url.endsWith('/model-gateway/v1/responses')) {
+        assert.equal(req.url, 'https://astudio-api.xf-yun.com/model-gateway/v1/responses')
         assert.equal(req.headers['clientType'], '21')
         assert.equal(req.headers['studioVersion'], '3.8.6')
+        assert.equal(req.headers['clientVersion'], '3.8.6')
         assert.equal(req.body.user, 'u-99999')
         return streamReply([
           sse('response.created', { type: 'response.created', response: { id: 'r1', status: 'in_progress' } }),
@@ -647,6 +657,103 @@ test('对话：客户端未指定 strict 时出站工具不被强塞 strict:fals
   assert.ok(Array.isArray(upstreamTools) && upstreamTools.length === 1)
   assert.equal(upstreamTools[0].type, 'function')
   assert.ok(!('strict' in upstreamTools[0]), JSON.stringify(upstreamTools[0]))
+})
+
+test('模型凭据签发：纯网页会话走 3.8.6 auth/bearer-token 换模型 JWT（401 不回退，非会话错误回退旧配置）', async () => {
+  const freshJwt = jwtFor('u-bearer-1')
+  let bearerCalls = 0
+  let legacyCalls = 0
+  const base = await makeHost()
+  const sessionOnly = manualInputs('', { modelBearerToken: '', sessionToken: 'web-tok-1', accountId: 'acc-web-1' })
+
+  const okHost = await makeHost({
+    http(req) {
+      if (req.url === 'https://agent.xfyun.cn/xingchen-studio/auth/bearer-token') {
+        bearerCalls += 1
+        assert.equal(req.method, 'POST')
+        assert.equal(req.headers.studioVersion, '3.8.6')
+        assert.equal(req.headers.clientVersion, '3.8.6')
+        assert.equal(req.headers.clientType, '21')
+        assert.ok(req.headers.cookie && req.headers.cookie.length > 0)
+        return jsonReply(200, { flag: true, code: 0, data: { modelBearerToken: freshJwt } })
+      }
+      if (req.url.includes('bot/models/configs')) {
+        legacyCalls += 1
+        return jsonReply(200, { flag: true, code: 0, data: [{ api_key: 'legacy-api-key', is_current: true }] })
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  const norm = okHost.ok('account.normalize', sessionOnly)
+  assert.equal(norm.secret.key, freshJwt)
+  assert.equal(bearerCalls, 1)
+  assert.equal(legacyCalls, 0)
+
+  // 会话失效（401）必须直接报错，不能回退拿旧 api_key
+  const authHost = await makeHost({
+    http(req) {
+      if (req.url.includes('auth/bearer-token')) return jsonReply(401, { flag: false, code: 80000, desc: '请重新登录' })
+      if (req.url.includes('bot/models/configs')) legacyCalls += 1
+      return jsonReply(500, {})
+    },
+  })
+  const err401 = authHost.err('account.normalize', sessionOnly)
+  assert.equal(err401.status, 401)
+  assert.equal(legacyCalls, 0)
+
+  // 非会话类失败（如 503）回退到官方旧 bot/models/configs 兜底
+  const fallbackHost = await makeHost({
+    http(req) {
+      if (req.url.includes('auth/bearer-token')) return jsonReply(503, { flag: false, code: 50300, desc: 'busy' })
+      if (req.url.includes('bot/models/configs')) {
+        legacyCalls += 1
+        return jsonReply(200, { flag: true, code: 0, data: [{ api_key: 'legacy-api-key-fallback', is_current: true }] })
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  const fb = fallbackHost.ok('account.normalize', sessionOnly)
+  assert.equal(fb.secret.key, 'legacy-api-key-fallback')
+  assert.equal(legacyCalls, 1)
+})
+
+test('对话：存量非 JWT 老 api_key 自动用网页会话换发模型 JWT 并缓存，网关请求发往新域名', async () => {
+  const base = await makeHost()
+  const record = makeRecord(base, manualInputs('legacy-non-jwt-api-key'))
+  const freshJwt = jwtFor('u-legacy-heal')
+  let bearerCalls = 0
+  const chatAuths = []
+  const host = await makeHost({
+    record,
+    http(req) {
+      if (req.url.includes('auth/bearer-token')) {
+        bearerCalls += 1
+        return jsonReply(200, { flag: true, code: 0, data: { modelBearerToken: freshJwt } })
+      }
+      if (req.url.endsWith('/billing-migration/api/migration/start')) {
+        assert.ok(req.url.startsWith('https://astudio-api.xf-yun.com/'))
+        return jsonReply(200, { ok: true })
+      }
+      if (req.url.endsWith('/model-gateway/v1/responses')) {
+        assert.equal(req.url, 'https://astudio-api.xf-yun.com/model-gateway/v1/responses')
+        assert.equal(req.headers['clientVersion'], '3.8.6')
+        chatAuths.push(req.headers.authorization)
+        return streamReply([
+          sse('response.created', { type: 'response.created', response: { id: 'r1', status: 'in_progress' } }),
+          sse('response.output_text.delta', { type: 'response.output_text.delta', delta: 'ok' }),
+          sse('response.completed', { type: 'response.completed', response: { id: 'r1', status: 'completed' } }),
+        ])
+      }
+      throw new Error('unexpected ' + req.url)
+    },
+  })
+  for (let i = 0; i < 2; i += 1) {
+    host.resetStream()
+    host.ok('conversation', { wire_model: 'astronclaw-auto', body: { model: 'astronclaw-auto', messages: [{ role: 'user', content: 'hi' }] } })
+    assert.match(Buffer.concat(host.streamChunks).toString('utf8'), /ok/)
+  }
+  assert.equal(bearerCalls, 1, '第二次对话应命中 state.v1 缓存的模型 JWT')
+  assert.deepEqual(chatAuths, [`Bearer ${freshJwt}`, `Bearer ${freshJwt}`])
 })
 
 let failed = 0
