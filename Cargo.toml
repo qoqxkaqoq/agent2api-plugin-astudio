@@ -1,0 +1,23 @@
+[package]
+name = "astudio"
+version = "0.1.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "AStudio provider plugin for Agent2API with magpie's model, check-in, usage and billing-migration logic"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+agent2api-wasm-sdk = { git = "https://github.com/ProvidersPlugin/Agent2Providers.git", rev = "06f39dd8b81ffddc7bb4892c68c6e7eda00cdd4e", package = "agent2api-wasm-sdk" }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

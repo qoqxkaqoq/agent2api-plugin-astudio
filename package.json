@@ -1,0 +1,10 @@
+{
+  "name": "astudio",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "cargo test --locked && cargo build --release --target wasm32-unknown-unknown --locked && node scripts/test-wasm.mjs",
+    "pack": "node scripts/pack.mjs"
+  }
+}
