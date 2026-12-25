@@ -134,6 +134,10 @@ qoqxkaqoq/agent2api-plugin-astudio
 2. 创建并推送标签，例如 `git tag v0.1.2 && git push origin v0.1.2`。
 3. 仓库自带 `.github/workflows/release.yml` 会自动测试、校验标签与版本一致，并发布正式（非 Draft/Prerelease）Release，上传 `astudio-<version>-wasm32-unknown-unknown.zip` 及 `.sha256`。也可以本地运行 `node scripts/pack.mjs` 后用 `gh release create` 手动发布。
 
+## 维护者文档
+
+仓库根目录的 [AGENTS.md](./AGENTS.md) 记录了移植来源上游仓库与精确 commit、函数级对照表、沙箱契约差异和后续同步上游改动的步骤。
+
 ## 6. 许可与来源说明
 
 - 登录、账号归一、协议转换和 SSE 处理框架基于官方 [Agent2Providers](https://github.com/ProvidersPlugin/Agent2Providers)（AGPL-3.0-only，提交 `06f39dd8b81ffddc7bb4892c68c6e7eda00cdd4e`）。
