@@ -42,7 +42,7 @@ Agent2API 的提供商插件运行在无 WASI 的 WASM 沙箱里，不能自行�
 | --- | --- |
 | 登录方法 | 官方 5 种入口：`methodIndex` 3 短信、1 密码+极验、2 粘贴凭据、4 凭据 JSON/文件、0 本机桌面导入（`src/login.rs`、`src/sms.rs`、`src/auth.rs` 等直接沿用官方实现） |
 | 模型目录 | `GET /api/v1/model-manager/models`；过滤 `visibility == hidden` 与 `supported_in_api == false`；`EXTRA_CATALOG` 的 5 个补位模型（`xdeepseek-flash-in`、`zhipu/glm-5.4`、`zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`moonshot/kimi-k2.8-preview`）**只在原始目录完全没出现该 slug 时补位**（上游显式下架/禁用绝不复活）；401/403 报凭据失效，网络失败或 5xx 保留上一份成功目录（`src/models.rs`） |
-| 请求头与参数 | 模型请求带 `clientType`（mac/linux 为 `22`，win 为 `21`）、`studioVersion: "3.8.6"`（对齐官方 `client/releases/latest` 当前版本），`Authorization: Bearer <模型凭据>`；请求体 `user` 覆盖为模型 JWT 里的 `uid` / `user_id` / `sub`（取不到退回账号 uid）（`src/client.rs`、`src/chat.rs`） |
+| 请求头与参数 | 模型请求发往官方 3.8.6 新网关 `https://astudio-api.xf-yun.com`，带 `clientType`（mac/linux 为 `22`，win 为 `21`）、`studioVersion: "3.8.6"`、`clientVersion: "3.8.6"`，`Authorization: Bearer <模型 JWT>`（网页会话经 `POST auth/bearer-token` 签发，老 `api_key` 账号自动换发并缓存）；请求体 `user` 覆盖为模型 JWT 里的 `uid` / `user_id` / `sub`（取不到退回账号 uid）（`src/client.rs`、`src/chat.rs`） |
 | 新计费迁移 | 每个模型凭据首次用于对话前调用 `POST …/billing-migration/api/migration/start`（Bearer + `Idempotency-Key` + `{"user_id": uid}`）；5 秒预算内最多 5 次，仅重试 408/425/429/5xx 与网络/超时错误；**迁移失败不阻塞对话**。因 WASM 每次调用后销毁实例，已尝试指纹记录在账号级宿主 `state.v1` 中，避免每次请求重复迁移（`src/migration.rs`） |
 | NO_ORDER 错误 | 非 2xx 响应体或流开头首个正文前出现 `no valid authorization…` 时，映射为 HTTP `429`、`code: insufficient_quota` 并附 magpie 的中文排查提示（含「若限免 Spark-X2.6-Lite 也这样报，多半是凭据问题」提示）；在输出有效内容前拦截，因此宿主可返回真正的 HTTP 429 而不是半截流错误（`src/magpie.rs`、`src/chat.rs`） |
 | 每日签到 | 严格按 magpie `auth.checkin`：①读北京时间当日 `points/details?direction=CREDIT`，找到 `direction=CREDIT` + `operation=GRANT` + `reason=每日登录赠送` 即返回 `done`（`credit` 字符串），**零写请求**；②没有入账才读 `client-popups/pending`，精确挑 `componentType === "DAILY_REWARD_DIALOG"`、`popupId` 为正整数、`instanceKey` 非空的条目，只对它发 `POST client-popups/complete`，body **只有 `popupId` 和 `instanceKey`**；③按 800ms 间隔最多再读 4 次流水，出现 GRANT 才报 `claimed`，否则如实报 `failed`（区分「弹窗仍在等待 / 弹窗已关闭」）；活动关闭 `inactive`、无会话 `ineligible`；附带星火积分 7 天内到期提醒（`src/checkin.rs`） |
@@ -74,7 +74,7 @@ astudio/
 ```
 
 - **联网 `origins` 白名单（2 个精确 HTTPS 源）**：
-  - `https://astronstudio-api-volces-prod.xf-yun.com`（模型目录、Responses 对话、新计费迁移）
+  - `https://astudio-api.xf-yun.com`（官方 3.8.6 模型目录、Responses 对话、新计费迁移生产域名）
   - `https://agent.xfyun.cn`（登录、极验配置、积分/会员/弹窗/流水接口）
 - **桌面凭据**：通过 `desktop.credentials.v1` + `native.helpers.v1` 调用固定 helper `desktop.credentials.astudio.v1`，宿主只返回受限字段投影（不整份回传本地文件），且仅在用户显式选择「导入本机登录态」时读取，日常请求不会暗读本机文件。
 
@@ -130,7 +130,7 @@ qoqxkaqoq/agent2api-plugin-astudio
 仓库已满足 `#agent2api-plugin` 自动收录检查清单：公开未归档、Topic 含 `agent2api-plugin`、根目录清单齐全、正式 Release 资产名与包版本匹配。官网后台定时巡检后，会出现在客户端 **插件 → Agent2API 社区** 中（收录有巡检延迟）。
 
 ### 后续发新版
-1. 同步递增 `Cargo.toml` 与 `pack.json` 的 `version`（保持一致），提交并推送 `main`。
+1. 同步递增 `Cargo.toml`、`pack.json` 与 `package.json` 的 `version`（保持一致），提交并推送 `main`。
 2. 创建并推送标签，例如 `git tag v0.1.3 && git push origin v0.1.3`。
 3. 仓库自带 `.github/workflows/release.yml` 会自动测试、校验标签与版本一致，并发布正式（非 Draft/Prerelease）Release，上传 `astudio-<version>-wasm32-unknown-unknown.zip` 及 `.sha256`。也可以本地运行 `node scripts/pack.mjs` 后用 `gh release create` 手动发布。
 

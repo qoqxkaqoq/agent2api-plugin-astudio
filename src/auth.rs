@@ -74,10 +74,25 @@ pub fn complete(login: &Value, source: &str, current: impl Fn() -> Result<()>) -
     account::normalized(account::parse(&secret, source)?, None)
 }
 
-/// 本次有效网页会话换模型凭据是只读查询，不调用每日登录初始化、不写客户端。
+/// 本次有效网页会话换模型凭据：优先官方 3.8.6 的 `auth/bearer-token` 模型 JWT（`bot/models/configs` 的 api_key 在新网关会触发 API_KEY_DISABLED）。
 pub fn resolve_model(secret: &mut Value, current: impl Fn() -> Result<()>) -> Result<()> {
     current()?;
     account::cookie(secret)?;
+    match client::bearer_token(secret) {
+        Ok(jwt) => {
+            current()?;
+            secret["key"] = json!(jwt.clone());
+            secret[concat!("model", "BearerToken")] = json!(jwt);
+            return Ok(());
+        }
+        Err(error)
+            if error.code.as_deref() == Some("astudio_session_expired")
+                || error.credential_scope.as_deref() == Some("session") =>
+        {
+            return Err(error);
+        }
+        Err(_) => {}
+    }
     let data =
         client::studio("GET", endpoints::MODEL_CONFIGS, Some(secret))?.data(false, "session")?;
     current()?;

@@ -39,6 +39,9 @@ fn attempt(uid: &str, key: &str) -> bool {
         "Content-Type": "application/json",
         "Authorization": format!("Bearer {key}"),
         "Idempotency-Key": uuid_v4(),
+        "clientType": super::client::client_type(),
+        "studioVersion": endpoints::VERSION,
+        "clientVersion": endpoints::VERSION,
     });
     let body = json!({ "user_id": uid });
     let url = format!("{}{}", endpoints::MODEL_ORIGIN, endpoints::BILLING_MIGRATION);

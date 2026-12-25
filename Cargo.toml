@@ -1,6 +1,6 @@
 [package]
 name = "astudio"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "AStudio provider plugin for Agent2API with magpie's model, check-in, usage and billing-migration logic"
